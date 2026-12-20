@@ -54,8 +54,31 @@ export class BrevoMailer extends Mailer {
       );
     }
     if (!res.ok) {
-      // The body may echo the recipient; report the status only.
-      throw new MailSendError('brevo', `HTTP ${res.status}`);
+      throw new MailSendError(
+        'brevo',
+        `HTTP ${res.status}${await brevoReason(res)}`,
+      );
     }
+  }
+}
+
+/**
+ * Brevo's error body is {"code": "...", "message": "..."} (e.g. unauthorized, permission_denied for an
+ * unrecognised IP). Both help the owner fix the account, so they are logged, with any email address masked
+ * (the message may echo the recipient) and cut to 200 characters. Never throws.
+ */
+export async function brevoReason(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { code?: unknown; message?: unknown };
+    const code = typeof body.code === 'string' ? body.code : '';
+    const msg = typeof body.message === 'string' ? body.message : '';
+    const text = [code, msg]
+      .filter(Boolean)
+      .join(': ')
+      .replace(/[^\s@<>"']+@[^\s@<>"']+/g, '<email>')
+      .slice(0, 200);
+    return text ? ` (${text})` : '';
+  } catch {
+    return '';
   }
 }

@@ -164,17 +164,29 @@ describe('BrevoMailer', () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it('throws MailSendError with the status only (no recipient, no body) on failure', async () => {
+  it("throws MailSendError with the status and Brevo's reason, email addresses masked", async () => {
     const fetchFn = vi
       .fn()
       .mockResolvedValue(
-        new Response('{"message":"bad student@example.test"}', { status: 400 }),
+        new Response(
+          '{"code":"invalid_parameter","message":"bad student@example.test"}',
+          { status: 400 },
+        ),
       );
     const err = await new BrevoMailer(opts, fetchFn)
       .send(msg)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(MailSendError);
-    expect((err as Error).message).toBe('brevo: HTTP 400');
+    expect((err as Error).message).toBe(
+      'brevo: HTTP 400 (invalid_parameter: bad <email>)',
+    );
+    expect((err as Error).message).not.toContain('student@');
+    const notJson = vi
+      .fn()
+      .mockResolvedValue(new Response('<html>oops</html>', { status: 502 }));
+    await expect(new BrevoMailer(opts, notJson).send(msg)).rejects.toThrow(
+      /^brevo: HTTP 502$/,
+    );
     const netFail = vi.fn().mockRejectedValue(new TypeError('fetch failed'));
     await expect(new BrevoMailer(opts, netFail).send(msg)).rejects.toThrow(
       /brevo: TypeError/,
