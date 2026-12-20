@@ -80,6 +80,25 @@ describe('mail driver selection', () => {
     );
     expect(resolveMailDriver(loadEnv({ ...prod, ...brevoEnv }))).toBe('brevo');
   });
+
+  it('allows MAIL_DRIVER=off in production without provider settings; every send fails', async () => {
+    const env = loadEnv({
+      ...base,
+      NODE_ENV: 'production',
+      WEB_ORIGIN: 'https://vc.vercel.app',
+      MAIL_DRIVER: 'off',
+    });
+    expect(resolveMailDriver(env)).toBe('off');
+    const mailer = createMailer(new AppConfig(env));
+    expect(mailer.driver).toBe('off');
+    await expect(
+      mailer.send({ to: 'a@example.test', subject: 's', text: 't', html: 'h' }),
+    ).rejects.toBeInstanceOf(MailSendError);
+    const mail = new MailService(mailer);
+    // Best-effort notices swallow the failure; required codes throw.
+    await expect(mail.sendPasswordChanged('a@example.test')).resolves.toBeUndefined();
+    await expect(mail.sendRegistrationCode('a@example.test', '123456')).rejects.toThrow();
+  });
 });
 
 describe('OutboxMailer', () => {

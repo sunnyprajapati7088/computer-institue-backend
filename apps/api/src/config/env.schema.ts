@@ -124,7 +124,7 @@ export const envSchema = z
     if (!env.MAIL_DRIVER || env.MAIL_DRIVER === 'outbox') {
       missing(
         'MAIL_DRIVER',
-        'Set MAIL_DRIVER to brevo or smtp in production (outbox keeps emails in memory and is for local testing only)',
+        'Set MAIL_DRIVER to brevo, smtp or off in production (outbox keeps emails in memory and is for local testing only)',
       );
     }
     if (env.AADHAAR_ENC_KEY === ZERO_KEY) {

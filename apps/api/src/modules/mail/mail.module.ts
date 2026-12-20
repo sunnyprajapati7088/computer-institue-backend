@@ -3,6 +3,7 @@ import type { MailDriver } from '@vc/shared';
 import { AppConfig } from '../../config/app-config.js';
 import type { Env } from '../../config/env.schema.js';
 import { BrevoMailer } from './brevo-mailer.js';
+import { DisabledMailer } from './disabled-mailer.js';
 import { DevOutboxController } from './dev-outbox.controller.js';
 import { MailService } from './mail.service.js';
 import { Mailer } from './mailer.js';
@@ -19,7 +20,7 @@ export function resolveMailDriver(env: Env): MailDriver {
   const driver = env.MAIL_DRIVER ?? 'outbox';
   if (driver === 'outbox' && env.NODE_ENV === 'production')
     throw new Error(
-      'MAIL_DRIVER=outbox is not allowed in production (set brevo or smtp)',
+      'MAIL_DRIVER=outbox is not allowed in production (set brevo, smtp or off)',
     );
   return driver;
 }
@@ -29,6 +30,11 @@ export function createMailer(config: AppConfig): Mailer {
   const driver = resolveMailDriver(env);
   const fromName = env.MAIL_FROM_NAME;
   switch (driver) {
+    case 'off':
+      new Logger('Mail').warn(
+        'Email is switched off (MAIL_DRIVER=off): registration and emailed codes are unavailable until a provider is set.',
+      );
+      return new DisabledMailer();
     case 'brevo':
       return new BrevoMailer({
         apiKey: env.BREVO_API_KEY!,

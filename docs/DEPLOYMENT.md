@@ -100,6 +100,8 @@ Done in 1.2. Nothing to deploy: the API creates the tables on its first start.
 How Render deploys: it builds `packages/shared`, then the API; on every start it runs `prisma migrate deploy` (applies any new database changes) and then starts the server. On the free plan the server sleeps after ~15 minutes without visitors.
 Auto-deploy is set to **after CI checks pass** on `main` (`autoDeployTrigger: checksPass`). If CI is red, Render will not deploy. To deploy by hand: service → **Manual Deploy → Deploy latest commit**.
 
+**Email switched off for now.** `render.yaml` sets `MAIL_DRIVER=off`, so `BREVO_API_KEY` and `MAIL_FROM` can stay empty. Until email is on, students cannot register online (the form says "Online registration is not open yet. Please visit or call the institute") and forgot-password codes are not sent. Everything else works. To turn email on later: Brevo account and verified sender → fill `BREVO_API_KEY` and `MAIL_FROM` (address only) on Render → change `MAIL_DRIVER` to `brevo` in `render.yaml` and publish.
+
 ### 3.3 Vercel: the website
 1. Vercel dashboard → **Add New… → Project** → import `computer-institue`.
 2. **Root Directory**: click Edit → choose `apps/web`. Framework: **Next.js** (auto).

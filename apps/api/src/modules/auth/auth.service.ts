@@ -42,6 +42,8 @@ const AADHAAR_TAKEN =
   'This Aadhaar number is already registered. Please log in to your existing account or contact the institute.';
 const MAIL_FAILED =
   'We could not send the email right now. Please try again in a minute.';
+const MAIL_OFF =
+  'Online registration is not open yet. Please visit or call the institute to register.';
 
 /** YYYY-MM-DD → Date at UTC midnight (the column is a DATE). */
 export const toDateOnly = (ymd: string): Date =>
@@ -97,6 +99,7 @@ export class AuthService {
     input: RegisterInput,
     photo: UploadedFileLike,
   ): Promise<RegisterStartedDto> {
+    this.assertMailOn();
     const email = input.email;
     const existing = await this.prisma.user.findUnique({
       where: { email },
@@ -191,6 +194,7 @@ export class AuthService {
 
   /** 200 with the same shape for unknown, verified and pending emails; only pending accounts get a new code. */
   async resendRegistration(email: string): Promise<RegisterStartedDto> {
+    this.assertMailOn();
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: {
@@ -215,6 +219,11 @@ export class AuthService {
       expiresInSec: OTP_RULES.expiresMinutes * 60,
       resendAfterSec: OTP_RULES.resendAfterSeconds,
     };
+  }
+
+  /** Registration needs an emailed code: refuse it clearly (before any upload or OTP) while email is off. */
+  private assertMailOn(): void {
+    if (this.mail.driver === 'off') throw new ApiException('INTERNAL', MAIL_OFF);
   }
 
   private async sendRegistrationCode(

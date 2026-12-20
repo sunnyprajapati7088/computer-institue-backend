@@ -32,7 +32,7 @@ Copy the output straight into the service's settings page and into your password
 | `SESSION_TTL_DAYS` | yes | `1` | Normal login session length (days). |
 | `SESSION_REMEMBER_DAYS` | yes | `30` | Session length when "Remember me" is ticked. |
 | `RATE_LIMIT_MULTIPLIER` | no | `1` | Local test runs only: multiplies every rate limit so the Playwright suite can submit many forms. The API refuses to start in production unless it is 1. |
-| `MAIL_DRIVER` | yes (prod) | `brevo` | `outbox` (emails kept in memory, readable at `GET /api/v1/dev/outbox`; default when unset; **refused in production**), `brevo` (Brevo HTTPS API: use this on Render, whose free plan blocks SMTP ports) or `smtp` (Nodemailer). |
+| `MAIL_DRIVER` | yes (prod) | `brevo` | `outbox` (emails kept in memory, readable at `GET /api/v1/dev/outbox`; default when unset; **refused in production**), `brevo` (Brevo HTTPS API: use this on Render, whose free plan blocks SMTP ports) or `smtp` (Nodemailer) or `off` (email switched off, allowed in production: nothing is sent, online registration answers "not open yet", forgot-password codes are not sent, notices are skipped). |
 | `BREVO_API_KEY` | with `brevo` | `xkeysib-...` | Brevo → SMTP & API → API keys. |
 | `MAIL_FROM` | with `brevo`/`smtp` | `no-reply@your-domain.example` | Sender address only (the name is `MAIL_FROM_NAME`). Must be a **verified sender or domain** in Brevo. |
 | `MAIL_FROM_NAME` | no | `VISHAL COMPUTERS SEOHARA` | Display name on emails. |

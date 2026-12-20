@@ -64,7 +64,8 @@ export const LOGIN_RULES = { maxFailedLogins: 5, lockMinutes: 15 } as const;
  * - smtp:   Nodemailer over SMTP (e.g. Gmail app password). Blocked on Render's free plan.
  * - brevo:  Brevo HTTPS API (production on Render free).
  */
-export const MAIL_DRIVERS = ["outbox", "smtp", "brevo"] as const;
+/** off = email switched off (production allowed): nothing is sent; registration and emailed codes are unavailable. */
+export const MAIL_DRIVERS = ["outbox", "smtp", "brevo", "off"] as const;
 export type MailDriver = (typeof MAIL_DRIVERS)[number];
 
 /** Exam and certificate rules seen on the site123 site. */
