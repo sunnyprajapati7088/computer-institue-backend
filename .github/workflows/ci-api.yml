@@ -21,6 +21,8 @@ concurrency:
 env:
   # Placeholders only. Real values live in Render / Vercel / GitHub secrets.
   DATABASE_URL: postgresql://postgres:postgres@localhost:5432/vc_ci?schema=public
+  # The API e2e tests ignore DATABASE_URL on purpose and default to the local dev port 5433; CI uses 5432.
+  E2E_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/vc_ci?schema=public
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
@@ -66,7 +68,7 @@ jobs:
       # Email / file providers are not called in CI; the API must stub them
       # when these placeholder values are present (or NODE_ENV=test).
       BREVO_API_KEY: ci-placeholder
-      MAIL_FROM: "CI <ci@example.com>"
+      MAIL_FROM: ci@example.com   # address only; the display name is MAIL_FROM_NAME
       CLOUDINARY_CLOUD_NAME: ci-placeholder
       CLOUDINARY_API_KEY: ci-placeholder
       CLOUDINARY_API_SECRET: ci-placeholder

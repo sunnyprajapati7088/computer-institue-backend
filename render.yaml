@@ -71,7 +71,7 @@ services:
         sync: false
       - key: BREVO_API_KEY
         sync: false
-      - key: MAIL_FROM               # e.g. "Vishal Computers <no-reply@yourdomain>"
+      - key: MAIL_FROM               # address only, e.g. you@gmail.com (a verified Brevo sender); the name comes from MAIL_FROM_NAME
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
