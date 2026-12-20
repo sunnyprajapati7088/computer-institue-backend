@@ -1,0 +1,73 @@
+# Daily maintenance call to the API (cleanup of expired sessions, OTPs,
+# rate-limit rows, etc.). There is no worker or Redis: this is the only job runner.
+#
+# Required repository secrets:
+#   API_BASE     e.g. https://vishal-computers-api.onrender.com  (no trailing slash)
+#   CRON_SECRET  same value as the CRON_SECRET env var on Render
+name: Daily cron
+
+on:
+  schedule:
+    # 21:00 UTC = 02:30 IST. GitHub may start scheduled runs a few minutes late.
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-cron
+  cancel-in-progress: false
+
+jobs:
+  cron:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check secrets are set
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$API_BASE" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::error::Repository secrets API_BASE and CRON_SECRET must be set (see docs/DEPLOYMENT.md)."
+            exit 1
+          fi
+
+      - name: Wake the API (Render free tier cold start can take ~60 s)
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+        run: |
+          curl --silent --show-error --output /dev/null \
+            --retry 5 --retry-delay 15 --retry-all-errors --max-time 90 \
+            --write-out "health: HTTP %{http_code} in %{time_total}s\n" \
+            "${API_BASE%/}/api/v1/health" || true
+
+      - name: Call POST /api/v1/internal/cron
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -o pipefail
+          status=$(curl --silent --show-error \
+            --retry 5 --retry-delay 15 --retry-all-errors --max-time 90 \
+            --request POST \
+            --header "x-cron-secret: ${CRON_SECRET}" \
+            --header "content-type: application/json" \
+            --data '{}' \
+            --output "$RUNNER_TEMP/cron-response.json" \
+            --write-out "%{http_code}" \
+            "${API_BASE%/}/api/v1/internal/cron") || true
+          echo "HTTP status: ${status:-none}"
+          echo "Response body:"
+          cat "$RUNNER_TEMP/cron-response.json" 2>/dev/null || true
+          echo
+          {
+            echo "## Daily cron"
+            echo "- Status: \`${status:-none}\`"
+            echo "- Time (UTC): $(date -u +%FT%TZ)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            2??) echo "Cron succeeded." ;;
+            *) echo "::error title=Daily cron failed::POST /api/v1/internal/cron returned '${status:-no response}'"; exit 1 ;;
+          esac

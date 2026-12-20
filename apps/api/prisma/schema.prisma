@@ -1,0 +1,513 @@
+// Vishal Computers Seohara: database schema v1 (PROJECT_PLAN.md §3.2).
+// Tables and columns are snake_case in Postgres (@@map / @map); models are PascalCase in code.
+// Constraints Prisma cannot express are added by raw SQL at the end of the migration:
+//   - admissions_active_student_course_key: unique (student_id, course_id) WHERE status IN ('PENDING','APPROVED')
+//   - students_aadhaar_hash_verified_key: unique (aadhaar_hash) WHERE reg_no IS NOT NULL (migration student_aadhaar_hash)
+//   - CHECK constraints on questions.correct_index, otp_codes.attempts, stamp_orders.quantity, rate_limits.count
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  importFileExtension    = "js"
+  generatedFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- enums (values match @vc/shared enums) ----------
+
+enum Role {
+  STUDENT
+  STAFF
+  ADMIN
+
+  @@map("role")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+
+  @@map("gender")
+}
+
+enum CourseCategory {
+  BASIC
+  CERTIFICATE
+  DIPLOMA
+  ACCOUNTING
+  TYPING
+  DESIGN
+  PROGRAMMING
+
+  @@map("course_category")
+}
+
+enum AdmissionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+
+  @@map("admission_status")
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  EXPIRED
+
+  @@map("attempt_status")
+}
+
+enum OtpPurpose {
+  REGISTER
+  RESET_PASSWORD
+
+  @@map("otp_purpose")
+}
+
+/// DB labels are the exact ENQUIRY_SUBJECTS strings from @vc/shared.
+enum EnquirySubject {
+  COURSES @map("Computer Education / Courses")
+  JANSEVA @map("Janseva Kendra Services")
+  STAMP   @map("Custom Stamp / Mohar")
+  OTHER   @map("Other Enquiry")
+
+  @@map("enquiry_subject")
+}
+
+enum EnquiryStatus {
+  NEW
+  CONTACTED
+  CLOSED
+
+  @@map("enquiry_status")
+}
+
+enum StampOrderStatus {
+  NEW
+  CONFIRMED
+  READY
+  DELIVERED
+  CANCELLED
+
+  @@map("stamp_order_status")
+}
+
+// ---------- identity ----------
+
+model User {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  email           String    @unique @db.VarChar(120)
+  passwordHash    String    @map("password_hash")
+  role            Role      @default(STUDENT)
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(3)
+  failedLogins    Int       @default(0) @map("failed_logins")
+  lockedUntil     DateTime? @map("locked_until") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student            Student?
+  sessions           Session[]
+  auditLogs          AuditLog[]
+  reviewedAdmissions Admission[] @relation("AdmissionReviewer")
+  sentNotifications  Notification[] @relation("NotificationSender")
+
+  @@map("users")
+}
+
+model Student {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  userId           String    @unique @map("user_id") @db.Uuid
+  /// Set when the email is verified, e.g. VCS26-000123
+  regNo            String?   @unique @map("reg_no") @db.VarChar(16)
+  fullName         String    @map("full_name") @db.VarChar(80)
+  fatherName       String    @map("father_name") @db.VarChar(80)
+  motherName       String?   @map("mother_name") @db.VarChar(80)
+  dob              DateTime  @db.Date
+  gender           Gender
+  mobile           String    @db.VarChar(10)
+  address          String    @db.VarChar(300)
+  district         String    @db.VarChar(60)
+  state            String    @db.VarChar(60)
+  pincode          String    @db.VarChar(6)
+  /// AES-256-GCM, base64 "iv.tag.ciphertext"; never returned by the API
+  aadhaarEnc       String    @map("aadhaar_enc")
+  aadhaarLast4     String    @map("aadhaar_last4") @db.Char(4)
+  aadhaarConsentAt DateTime  @map("aadhaar_consent_at") @db.Timestamptz(3)
+  /// HMAC-SHA256 of the Aadhaar number (server key) to find duplicates without decrypting.
+  /// Unique among verified students (reg_no IS NOT NULL) by a hand-written partial index.
+  aadhaarHash      String?   @map("aadhaar_hash") @db.Char(64)
+  photoKey         String?   @map("photo_key")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  admissions    Admission[]
+  certificates  Certificate[]
+  notifications Notification[]
+
+  @@index([mobile])
+  @@index([aadhaarHash])
+  @@map("students")
+}
+
+model OtpCode {
+  id        String     @id @default(uuid(7)) @db.Uuid
+  email     String     @db.VarChar(120)
+  purpose   OtpPurpose
+  codeHash  String     @map("code_hash")
+  /// created_at + 10 min
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
+  /// wrong guesses so far; max 5 (CHECK)
+  attempts  Int        @default(0)
+  usedAt    DateTime?  @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([email, purpose])
+  @@index([expiresAt])
+  @@map("otp_codes")
+}
+
+model Session {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  /// SHA-256 hex of the opaque cookie token; the token itself is never stored
+  tokenHash  String   @unique @map("token_hash") @db.Char(64)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  remember   Boolean  @default(false)
+  ip         String?  @db.VarChar(64)
+  userAgent  String?  @map("user_agent") @db.VarChar(300)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+/// Fixed-window counters (no Redis). Old windows are deleted by the daily cron.
+model RateLimit {
+  key         String   @db.VarChar(200)
+  windowStart DateTime @map("window_start") @db.Timestamptz(3)
+  count       Int      @default(0)
+
+  @@id([key, windowStart])
+  @@index([windowStart])
+  @@map("rate_limits")
+}
+
+/// Atomic per-key counters for human-readable numbers (reg:2026, adm:2026, stamp:2026).
+model Counter {
+  key   String @id @db.VarChar(40)
+  value Int    @default(0)
+
+  @@map("counters")
+}
+
+// ---------- courses, admissions, exams ----------
+
+model Course {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  slug           String         @unique @db.VarChar(80)
+  name           String         @db.VarChar(120)
+  nameHi         String         @map("name_hi") @db.VarChar(120)
+  category       CourseCategory
+  durationMonths Int            @map("duration_months")
+  /// whole rupees
+  fee            Int
+  description    String
+  /// string[]
+  syllabus       Json           @default("[]")
+  popular        Boolean        @default(false)
+  isActive       Boolean        @default(true) @map("is_active")
+  sort           Int            @default(0)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  exam         Exam?
+  admissions   Admission[]
+  certificates Certificate[]
+
+  @@index([isActive, sort])
+  @@map("courses")
+}
+
+model Admission {
+  id            String          @id @default(uuid(7)) @db.Uuid
+  /// e.g. VCS/ADM/2026/0001
+  admissionNo   String          @unique @map("admission_no") @db.VarChar(24)
+  studentId     String          @map("student_id") @db.Uuid
+  courseId      String          @map("course_id") @db.Uuid
+  qualification String          @db.VarChar(500)
+  signatureKey  String?         @map("signature_key")
+  status        AdmissionStatus @default(PENDING)
+  remarks       String?         @db.VarChar(500)
+  reviewedById  String?         @map("reviewed_by") @db.Uuid
+  reviewedAt    DateTime?       @map("reviewed_at") @db.Timestamptz(3)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student    Student       @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course     Course        @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  reviewedBy User?         @relation("AdmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  attempts   ExamAttempt[]
+
+  @@index([studentId, status])
+  @@index([courseId])
+  @@index([status, createdAt])
+  @@map("admissions")
+}
+
+model Exam {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  courseId      String   @unique @map("course_id") @db.Uuid
+  durationMin   Int      @default(15) @map("duration_min")
+  questionCount Int      @default(20) @map("question_count")
+  passPercent   Int      @default(40) @map("pass_percent")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  course    Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  questions Question[]
+  attempts  ExamAttempt[]
+
+  @@map("exams")
+}
+
+model Question {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  examId       String   @map("exam_id") @db.Uuid
+  text         String   @db.VarChar(1000)
+  textHi       String?  @map("text_hi") @db.VarChar(1000)
+  /// string[4]
+  options      Json
+  /// 0..3 (CHECK); never sent to the browser before submit
+  correctIndex Int      @map("correct_index") @db.SmallInt
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  exam    Exam            @relation(fields: [examId], references: [id], onDelete: Cascade)
+  answers AttemptAnswer[]
+
+  @@index([examId, isActive])
+  @@map("questions")
+}
+
+model ExamAttempt {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  /// one attempt per admission (admin reset deletes/archives it)
+  admissionId String        @unique @map("admission_id") @db.Uuid
+  examId      String        @map("exam_id") @db.Uuid
+  startedAt   DateTime      @default(now()) @map("started_at") @db.Timestamptz(3)
+  deadlineAt  DateTime      @map("deadline_at") @db.Timestamptz(3)
+  submittedAt DateTime?     @map("submitted_at") @db.Timestamptz(3)
+  score       Int?
+  total       Int
+  percent     Decimal?      @db.Decimal(5, 2)
+  grade       String?       @db.VarChar(4)
+  /// exam pass mark applied when this attempt was marked (later changes to the exam do not re-judge it)
+  passPercent Int?          @map("pass_percent") @db.SmallInt
+  status      AttemptStatus @default(IN_PROGRESS)
+
+  admission   Admission       @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  exam        Exam            @relation(fields: [examId], references: [id], onDelete: Restrict)
+  answers     AttemptAnswer[]
+  certificate Certificate?
+
+  @@index([examId])
+  @@index([status, deadlineAt])
+  @@map("exam_attempts")
+}
+
+model AttemptAnswer {
+  attemptId     String @map("attempt_id") @db.Uuid
+  questionId    String @map("question_id") @db.Uuid
+  position      Int    @db.SmallInt
+  selectedIndex Int?   @map("selected_index") @db.SmallInt
+
+  attempt  ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id], onDelete: Restrict)
+
+  @@id([attemptId, questionId])
+  @@unique([attemptId, position])
+  @@map("attempt_answers")
+}
+
+model Certificate {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  /// e.g. VCS-2026-7K3QX9 (random, unique)
+  certNo       String    @unique @map("cert_no") @db.VarChar(16)
+  attemptId    String    @unique @map("attempt_id") @db.Uuid
+  studentId    String    @map("student_id") @db.Uuid
+  courseId     String    @map("course_id") @db.Uuid
+  /// e.g. "18/20"
+  marks        String    @db.VarChar(16)
+  grade        String    @db.VarChar(4)
+  resultAt     DateTime  @map("result_at") @db.Timestamptz(3)
+  /// result_at + 7 days; release is checked on read
+  availableAt  DateTime  @map("available_at") @db.Timestamptz(3)
+  issuedAt     DateTime? @map("issued_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokeReason String?   @map("revoke_reason") @db.VarChar(300)
+  pdfKey       String?   @map("pdf_key")
+  /// set by the daily cron once the student was told the certificate is ready (in-app + email)
+  readyNotifiedAt DateTime? @map("ready_notified_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  attempt ExamAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  student Student     @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  course  Course      @relation(fields: [courseId], references: [id], onDelete: Restrict)
+
+  @@index([studentId])
+  @@map("certificates")
+}
+
+// ---------- public forms ----------
+
+model Enquiry {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  name      String         @db.VarChar(80)
+  phone     String         @db.VarChar(10)
+  email     String         @db.VarChar(120)
+  subject   EnquirySubject
+  message   String         @db.VarChar(1000)
+  status    EnquiryStatus  @default(NEW)
+  /// salted SHA-256 of the client IP (abuse tracing without storing the IP)
+  ipHash    String?        @map("ip_hash") @db.Char(64)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@map("enquiries")
+}
+
+model StampOrder {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  /// e.g. VCS/STM/2026/0001
+  orderNo           String           @unique @map("order_no") @db.VarChar(24)
+  customerName      String           @map("customer_name") @db.VarChar(80)
+  mobile            String           @db.VarChar(10)
+  email             String?          @db.VarChar(120)
+  stampType         String           @map("stamp_type") @db.VarChar(80)
+  size              String?          @db.VarChar(40)
+  quantity          Int              @default(1)
+  requiredText      String           @map("required_text") @db.VarChar(400)
+  address           String           @db.VarChar(300)
+  referenceImageKey String?          @map("reference_image_key")
+  status            StampOrderStatus @default(NEW)
+  /// whole rupees, set by admin when confirmed
+  price             Int?
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@map("stamp_orders")
+}
+
+// ---------- editable content ----------
+
+model JansevaService {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// group key, e.g. "aadhaar"
+  group       String   @db.VarChar(40)
+  groupName   String   @map("group_name") @db.VarChar(80)
+  groupNameHi String   @map("group_name_hi") @db.VarChar(80)
+  slug        String   @unique @db.VarChar(80)
+  name        String   @db.VarChar(120)
+  nameHi      String?  @map("name_hi") @db.VarChar(120)
+  description String   @db.VarChar(500)
+  sort        Int      @default(0)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([isActive, sort])
+  @@map("janseva_services")
+}
+
+model StampType {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  name        String   @unique @db.VarChar(80)
+  size        String   @db.VarChar(40)
+  /// whole rupees
+  price       Int
+  description String   @db.VarChar(500)
+  sort        Int      @default(0)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([isActive, sort])
+  @@map("stamp_types")
+}
+
+model GalleryImage {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  imageKey  String   @map("image_key")
+  caption   String   @db.VarChar(200)
+  captionHi String?  @map("caption_hi") @db.VarChar(200)
+  sort      Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([sort])
+  @@map("gallery_images")
+}
+
+model Notification {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  /// null = sent to every student
+  studentId String?   @map("student_id") @db.Uuid
+  title     String    @db.VarChar(150)
+  body      String    @db.VarChar(2000)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+  /// Phase 6: set on rows sent from the admin panel; all rows of one send share it (history groups by it).
+  batchId   String?   @map("batch_id") @db.Uuid
+  /// Phase 6: "ALL" or "STUDENT" for admin sends (null for system notifications)
+  audience  String?   @db.VarChar(8)
+  /// Phase 6: staff user who sent it (admin panel); null for system notifications or a deleted user
+  sentById  String?   @map("sent_by") @db.Uuid
+
+  student Student? @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  sentBy  User?    @relation("NotificationSender", fields: [sentById], references: [id], onDelete: SetNull)
+
+  @@index([studentId, createdAt])
+  @@index([batchId])
+  @@map("notifications")
+}
+
+model Setting {
+  key       String   @id @db.VarChar(60)
+  value     Json
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("settings")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  actorId   String?  @map("actor_id") @db.Uuid
+  action    String   @db.VarChar(60)
+  entity    String   @db.VarChar(60)
+  entityId  String?  @map("entity_id") @db.VarChar(64)
+  meta      Json?
+  ip        String?  @db.VarChar(64)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

@@ -1,0 +1,148 @@
+# CI for Vishal Computers Seohara: API.
+# Lives in the API repository (apps/api + packages/shared). Render deploys only after these checks pass (render.yaml: autoDeployTrigger checksPass).
+# The repo is NOT an npm workspace: packages/shared, apps/api, apps/web and tests
+# each have their own package.json + package-lock.json. The apps depend on
+# "@vc/shared": "file:../../packages/shared", so shared is always built first.
+name: CI (API)
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Placeholders only. Real values live in Render / Vercel / GitHub secrets.
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/vc_ci?schema=public
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  shared:
+    name: shared (build + test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: packages/shared/package-lock.json
+      - run: npm --prefix packages/shared ci
+      - run: npm --prefix packages/shared run build
+      - run: npm --prefix packages/shared test
+
+  api:
+    name: api (lint, typecheck, unit, e2e, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vc_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d vc_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NODE_ENV: test
+      PORT: "4000"
+      WEB_ORIGIN: http://localhost:3000
+      SESSION_TTL_DAYS: "1"
+      SESSION_REMEMBER_DAYS: "30"
+      # Email / file providers are not called in CI; the API must stub them
+      # when these placeholder values are present (or NODE_ENV=test).
+      BREVO_API_KEY: ci-placeholder
+      MAIL_FROM: "CI <ci@example.com>"
+      CLOUDINARY_CLOUD_NAME: ci-placeholder
+      CLOUDINARY_API_KEY: ci-placeholder
+      CLOUDINARY_API_SECRET: ci-placeholder
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: Ci-Admin-Password-123!
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            packages/shared/package-lock.json
+            apps/api/package-lock.json
+      - name: Generate throwaway secrets for this run
+        run: |
+          AADHAAR_ENC_KEY="$(openssl rand -base64 32)"
+          CRON_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::${AADHAAR_ENC_KEY}"
+          echo "::add-mask::${CRON_SECRET}"
+          echo "AADHAAR_ENC_KEY=${AADHAAR_ENC_KEY}" >> "$GITHUB_ENV"
+          echo "CRON_SECRET=${CRON_SECRET}" >> "$GITHUB_ENV"
+      - name: Build shared
+        run: npm --prefix packages/shared ci && npm --prefix packages/shared run build
+      - run: npm ci
+        working-directory: apps/api
+      - run: npx prisma generate
+        working-directory: apps/api
+      - run: npx prisma migrate deploy
+        working-directory: apps/api
+      - run: npm run db:seed
+        working-directory: apps/api
+      - run: npm run lint
+        working-directory: apps/api
+      - run: npm run typecheck
+        working-directory: apps/api
+      - run: npm test
+        working-directory: apps/api
+      - run: npm run test:e2e
+        working-directory: apps/api
+      - run: npm run build
+        working-directory: apps/api
+
+  audit:
+    name: npm audit (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Audit production dependencies per package
+        run: |
+          {
+            echo "## npm audit (production deps, high+)"
+            echo ""
+            echo "| Package | Result |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for dir in packages/shared apps/api apps/web tests; do
+            if [ ! -f "$dir/package-lock.json" ]; then
+              echo "| \`$dir\` | skipped (no lockfile) |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            echo "::group::npm audit $dir"
+            if npm --prefix "$dir" audit --omit=dev --audit-level=high; then
+              echo "| \`$dir\` | ok |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| \`$dir\` | **high/critical issues found** |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=npm audit::high/critical vulnerabilities in $dir"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          # Non-blocking: report but never fail the pipeline.
+          if [ "$failed" = "1" ]; then echo "Audit found issues (see summary)."; fi

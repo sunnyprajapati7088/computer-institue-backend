@@ -1,0 +1,59 @@
+# Optional local database for people who have Docker.
+# (The main dev machine has no Docker; the API has its own local-DB script.)
+#
+#   docker compose -f infra/docker-compose.yml up -d db
+#   DATABASE_URL=postgresql://vc:vc@localhost:5432/vishal_computers?schema=public
+#
+# The "api" service is behind a profile so `up` starts only Postgres by default:
+#   docker compose -f infra/docker-compose.yml --profile full up --build
+name: vishal-computers
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vc
+      POSTGRES_PASSWORD: vc
+      POSTGRES_DB: vishal_computers
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vc -d vishal_computers"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    profiles: ["full"]
+    build:
+      context: ..
+      dockerfile: infra/api.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://vc:vc@db:5432/vishal_computers?schema=public
+      WEB_ORIGIN: http://localhost:3000
+      SESSION_TTL_DAYS: "1"
+      SESSION_REMEMBER_DAYS: "30"
+      # Set these in infra/.env (git-ignored) before using --profile full.
+      # Plain ":-" defaults so `up db` works without them.
+      AADHAAR_ENC_KEY: ${AADHAAR_ENC_KEY:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-Vishal Computers <no-reply@example.com>}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    ports:
+      - "4000:4000"
+
+volumes:
+  pgdata:

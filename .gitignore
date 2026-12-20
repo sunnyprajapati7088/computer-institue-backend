@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.vercel
+.turbo
+*.log
+.DS_Store
+# local database data
+.pgdata/
+apps/api/.prisma-dev/
+.next-test/
+.next-agent*/
+.git-web/
+.git-api/
